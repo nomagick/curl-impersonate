@@ -930,7 +930,7 @@ index 0000000000..ecaa58a00e
 +git df curl-8_23_0 -- . ':(exclude)tests/**' > chrome.patch
 +mv chrome.patch ../curl-impersonate/patches/curl.patch
 diff --git a/include/curl/curl.h b/include/curl/curl.h
-index ccc9a09ac8..ad723574d9 100644
+index ccc9a09ac8..3b94b30ef1 100644
 --- a/include/curl/curl.h
 +++ b/include/curl/curl.h
 @@ -187,6 +187,10 @@ typedef enum {
@@ -956,7 +956,7 @@ index ccc9a09ac8..ad723574d9 100644
  /*
   * All CURLOPT_* values.
   */
-@@ -2288,6 +2297,171 @@ typedef enum {
+@@ -2288,6 +2297,176 @@ typedef enum {
    /* Space-separated list of components to sign for HTTP Message Signatures */
    CURLOPT(CURLOPT_HTTPSIG_HEADERS, CURLOPTTYPE_STRINGPOINT, 332),
  
@@ -1125,10 +1125,15 @@ index ccc9a09ac8..ad723574d9 100644
 +   * signature_algorithms extension (TCP only), as Chrome 158 does. */
 +  CURLOPT(CURLOPT_TLS_GREASE_SIGALGS, CURLOPTTYPE_LONG, 1042),
 +
++  /* curl-impersonate: Shuffle the CURLOPT_TLS_TRUST_ANCHORS IDs on each
++   * connection, as Chrome 152/153 do. 0 (default) sorts them by their
++   * encoded bytes, as Chrome 154 and newer do. */
++  CURLOPT(CURLOPT_TLS_TRUST_ANCHORS_PERMUTE, CURLOPTTYPE_LONG, 1043),
++
    CURLOPT_LASTENTRY /* the last unused */
  } CURLoption;
  
-@@ -3022,7 +3196,14 @@ typedef enum {
+@@ -3022,7 +3201,14 @@ typedef enum {
    CURLINFO_HTTPAUTH_USED    = CURLINFO_LONG + 69,
    CURLINFO_PROXYAUTH_USED   = CURLINFO_LONG + 70,
    CURLINFO_SIZE_DELIVERED   = CURLINFO_OFF_T + 71,
@@ -1743,7 +1748,7 @@ index d5337eb353..b2fb669979 100644
  /**
   * Return the n-th header entry or NULL if it does not exist.
 diff --git a/lib/easy.c b/lib/easy.c
-index 9d467f4c4b..b85183130e 100644
+index 9d467f4c4b..cf22259bdd 100644
 --- a/lib/easy.c
 +++ b/lib/easy.c
 @@ -70,10 +70,14 @@
@@ -1761,7 +1766,7 @@ index 9d467f4c4b..b85183130e 100644
  #include "curl_sspi.h" /* Curl_sspi_global_init()/Curl_sspi_global_cleanup() */
  #include "curlx/timeval.h" /* for curlx_now_init() */
  #include "curlx/version_win32.h" /* for curlx_verify_windows_init() */
-@@ -361,6 +365,432 @@ CURLsslset curl_global_sslset(curl_sslbackend id, const char *name,
+@@ -361,6 +365,435 @@ CURLsslset curl_global_sslset(curl_sslbackend id, const char *name,
    return rc;
  }
  
@@ -1879,7 +1884,10 @@ index 9d467f4c4b..b85183130e 100644
 +      return ret;
 +  }
 +
-+  data->set.tls_trust_anchors_permute = opts->tls_trust_anchors_permute;
++  ret = curl_easy_setopt(data, CURLOPT_TLS_TRUST_ANCHORS_PERMUTE,
++                         opts->tls_trust_anchors_permute ? 1L : 0L);
++  if(ret)
++    return ret;
 +
 +  if(opts->tls_permute_extensions) {
 +    ret = curl_easy_setopt(data, CURLOPT_SSL_PERMUTE_EXTENSIONS, 1);
@@ -2194,7 +2202,7 @@ index 9d467f4c4b..b85183130e 100644
  /*
   * curl_easy_init() is the external interface to alloc, setup and init an
   * easy handle that is returned. If anything goes wrong, NULL is returned.
-@@ -369,6 +799,8 @@ CURL *curl_easy_init(void)
+@@ -369,6 +802,8 @@ CURL *curl_easy_init(void)
  {
    CURLcode result;
    struct Curl_easy *data;
@@ -2203,7 +2211,7 @@ index 9d467f4c4b..b85183130e 100644
  
    /* Make sure we inited the global SSL stuff */
    global_init_lock();
-@@ -391,6 +823,30 @@ CURL *curl_easy_init(void)
+@@ -391,6 +826,30 @@ CURL *curl_easy_init(void)
      return NULL;
    }
  
@@ -2234,7 +2242,7 @@ index 9d467f4c4b..b85183130e 100644
    return data;
  }
  
-@@ -1078,6 +1534,19 @@ CURL *curl_easy_duphandle(CURL *curl)
+@@ -1078,6 +1537,19 @@ CURL *curl_easy_duphandle(CURL *curl)
          goto fail;
      }
  
@@ -2254,7 +2262,7 @@ index 9d467f4c4b..b85183130e 100644
      /* Reinitialize an SSL engine for the new handle
       * note: the engine name has already been copied by dupset */
      str = CURL_EASY_STR(outcurl, STRING_SSL_ENGINE);
-@@ -1174,6 +1643,21 @@ void curl_easy_reset(CURL *curl)
+@@ -1174,6 +1646,21 @@ void curl_easy_reset(CURL *curl)
      Curl_http_auth_cleanup_digest(data);
  #endif
      data->master_mid = UINT32_MAX;
@@ -2277,7 +2285,7 @@ index 9d467f4c4b..b85183130e 100644
    CURL_EAPI_LEAVE(&guard);
  }
 diff --git a/lib/easyoptions.c b/lib/easyoptions.c
-index 1643ec3256..db4bc0ebbf 100644
+index 1643ec3256..4e926a77c7 100644
 --- a/lib/easyoptions.c
 +++ b/lib/easyoptions.c
 @@ -99,6 +99,7 @@ const struct curl_easyoption Curl_easyopts[] = {
@@ -2386,7 +2394,7 @@ index 1643ec3256..db4bc0ebbf 100644
    { "STREAM_WEIGHT", CURLOPT_STREAM_WEIGHT, CURLOT_LONG, 0 },
    { "SUPPRESS_CONNECT_HEADERS", CURLOPT_SUPPRESS_CONNECT_HEADERS,
      CURLOT_LONG, 0 },
-@@ -355,6 +392,21 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -355,6 +392,23 @@ const struct curl_easyoption Curl_easyopts[] = {
    { "TLSAUTH_PASSWORD", CURLOPT_TLSAUTH_PASSWORD, CURLOT_STRING, 0 },
    { "TLSAUTH_TYPE", CURLOPT_TLSAUTH_TYPE, CURLOT_STRING, 0 },
    { "TLSAUTH_USERNAME", CURLOPT_TLSAUTH_USERNAME, CURLOT_STRING, 0 },
@@ -2403,12 +2411,14 @@ index 1643ec3256..db4bc0ebbf 100644
 +    CURLOT_LONG, 0 },
 +  { "TLS_STATUS_REQUEST", CURLOPT_TLS_STATUS_REQUEST, CURLOT_LONG, 0 },
 +  { "TLS_TRUST_ANCHORS", CURLOPT_TLS_TRUST_ANCHORS, CURLOT_STRING, 0 },
++  { "TLS_TRUST_ANCHORS_PERMUTE", CURLOPT_TLS_TRUST_ANCHORS_PERMUTE,
++    CURLOT_LONG, 0 },
 +  { "TLS_USE_NEW_ALPS_CODEPOINT", CURLOPT_TLS_USE_NEW_ALPS_CODEPOINT,
 +    CURLOT_LONG, 0 },
    { "TRAILERDATA", CURLOPT_TRAILERDATA, CURLOT_CBPTR, 0 },
    { "TRAILERFUNCTION", CURLOPT_TRAILERFUNCTION, CURLOT_FUNCTION, 0 },
    { "TRANSFERTEXT", CURLOPT_TRANSFERTEXT, CURLOT_LONG, 0 },
-@@ -375,7 +427,12 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -375,7 +429,12 @@ const struct curl_easyoption Curl_easyopts[] = {
    { "WRITEDATA", CURLOPT_WRITEDATA, CURLOT_CBPTR, 0 },
    { "WRITEFUNCTION", CURLOPT_WRITEFUNCTION, CURLOT_FUNCTION, 0 },
    { "WRITEHEADER", CURLOPT_HEADERDATA, CURLOT_CBPTR, CURLOT_FLAG_ALIAS },
@@ -2421,12 +2431,12 @@ index 1643ec3256..db4bc0ebbf 100644
    { "XFERINFODATA", CURLOPT_XFERINFODATA, CURLOT_CBPTR, 0 },
    { "XFERINFOFUNCTION", CURLOPT_XFERINFOFUNCTION, CURLOT_FUNCTION, 0 },
    { "XOAUTH2_BEARER", CURLOPT_XOAUTH2_BEARER, CURLOT_STRING, 0 },
-@@ -389,6 +446,6 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -389,6 +448,6 @@ const struct curl_easyoption Curl_easyopts[] = {
   */
  int Curl_easyopts_check(void)
  {
 -  return (CURLOPT_LASTENTRY % 10000) != (332 + 1);
-+  return (CURLOPT_LASTENTRY % 10000) != (1042 + 1);
++  return (CURLOPT_LASTENTRY % 10000) != (1043 + 1);
  }
  #endif
 diff --git a/lib/getinfo.c b/lib/getinfo.c
@@ -6947,7 +6957,7 @@ index a7b14601de..aacb7f390b 100644
  };
  
 diff --git a/lib/setopt.c b/lib/setopt.c
-index dff8a6dc12..8283046afe 100644
+index dff8a6dc12..07c0cd3fd8 100644
 --- a/lib/setopt.c
 +++ b/lib/setopt.c
 @@ -45,8 +45,10 @@
@@ -7096,7 +7106,7 @@ index dff8a6dc12..8283046afe 100644
  #endif /* !CURL_DISABLE_PROXY */
  #if defined(HAVE_GSSAPI) || defined(USE_WINDOWS_SSPI)
    case CURLOPT_SOCKS5_GSSAPI_NEC:
-@@ -718,6 +820,39 @@ static CURLcode setopt_long_bool(struct Curl_easy *data, CURLoption option,
+@@ -718,6 +820,42 @@ static CURLcode setopt_long_bool(struct Curl_easy *data, CURLoption option,
    case CURLOPT_SSL_ENABLE_ALPN:
      s->ssl_enable_alpn = enabled;
      break;
@@ -7124,6 +7134,9 @@ index dff8a6dc12..8283046afe 100644
 +  case CURLOPT_TLS_GREASE_SIGALGS:
 +    s->tls_grease_sigalgs = enabled;
 +    break;
++  case CURLOPT_TLS_TRUST_ANCHORS_PERMUTE:
++    s->tls_trust_anchors_permute = enabled;
++    break;
 +  case CURLOPT_TLS_KEY_USAGE_NO_CHECK:
 +    s->tls_key_usage_no_check = enabled;
 +    break;
@@ -7136,7 +7149,7 @@ index dff8a6dc12..8283046afe 100644
    case CURLOPT_PATH_AS_IS:
      s->path_as_is = enabled;
      break;
-@@ -929,6 +1064,15 @@ static CURLcode setopt_long_ssl(struct Curl_easy *data, CURLoption option,
+@@ -929,6 +1067,15 @@ static CURLcode setopt_long_ssl(struct Curl_easy *data, CURLoption option,
  #endif
    case CURLOPT_SSL_ENABLE_NPN:
      break;
@@ -7152,7 +7165,7 @@ index dff8a6dc12..8283046afe 100644
    case CURLOPT_SSLENGINE_DEFAULT:
      CURL_EASY_STR_CLEAR(data, STRING_SSL_ENGINE);
      result = Curl_ssl_set_engine_default(data);
-@@ -1011,7 +1155,7 @@ static CURLcode setopt_long_http(struct Curl_easy *data, CURLoption option,
+@@ -1011,7 +1158,7 @@ static CURLcode setopt_long_http(struct Curl_easy *data, CURLoption option,
  
    switch(option) {
    case CURLOPT_FOLLOWLOCATION:
@@ -7161,7 +7174,7 @@ index dff8a6dc12..8283046afe 100644
        result = CURLE_BAD_FUNCTION_ARGUMENT;
      else
        s->http_follow_mode = (unsigned char)arg;
-@@ -1037,6 +1181,34 @@ static CURLcode setopt_long_http(struct Curl_easy *data, CURLoption option,
+@@ -1037,6 +1184,34 @@ static CURLcode setopt_long_http(struct Curl_easy *data, CURLoption option,
      return httpauth(data, FALSE, (unsigned long)arg);
    case CURLOPT_HTTP_VERSION:
      return setopt_HTTP_VERSION(data, arg);
@@ -7196,7 +7209,7 @@ index dff8a6dc12..8283046afe 100644
    case CURLOPT_EXPECT_100_TIMEOUT_MS:
      result = value_range(&arg, 0, 0, 0xffff);
      if(!result)
-@@ -1167,8 +1339,16 @@ static CURLcode setopt_long_proto(struct Curl_easy *data, CURLoption option,
+@@ -1167,8 +1342,16 @@ static CURLcode setopt_long_proto(struct Curl_easy *data, CURLoption option,
      break;
  #ifndef CURL_DISABLE_WEBSOCKETS
    case CURLOPT_WS_OPTIONS:
@@ -7213,7 +7226,7 @@ index dff8a6dc12..8283046afe 100644
      break;
  #endif
    default:
-@@ -1352,6 +1532,23 @@ static CURLcode setopt_slist(struct Curl_easy *data, CURLoption option,
+@@ -1352,6 +1535,23 @@ static CURLcode setopt_slist(struct Curl_easy *data, CURLoption option,
       */
      s->headers = slist;
      break;
@@ -7237,7 +7250,7 @@ index dff8a6dc12..8283046afe 100644
  #endif
  #ifndef CURL_DISABLE_TELNET
    case CURLOPT_TELNETOPTIONS:
-@@ -1463,6 +1660,9 @@ static CURLcode setopt_pointers(struct Curl_easy *data, CURLoption option,
+@@ -1463,6 +1663,9 @@ static CURLcode setopt_pointers(struct Curl_easy *data, CURLoption option,
  #ifndef CURL_DISABLE_MIME
    case CURLOPT_MIMEPOST:
      result = setopt_mimepost(data, va_arg(param, curl_mime *));
@@ -7247,7 +7260,7 @@ index dff8a6dc12..8283046afe 100644
      break;
  #endif /* !CURL_DISABLE_MIME */
  #endif /* !CURL_DISABLE_HTTP || !CURL_DISABLE_SMTP || !CURL_DISABLE_IMAP */
-@@ -1980,6 +2180,9 @@ static CURLcode setopt_cptr_ssl(struct Curl_easy *data, CURLoption option,
+@@ -1980,6 +2183,9 @@ static CURLcode setopt_cptr_ssl(struct Curl_easy *data, CURLoption option,
      if(Curl_ssl_supports(data, SSLSUPP_SSL_EC_CURVES))
        return Curl_setstropt(data, STRING_SSL_EC_CURVES, ptr);
      return CURLE_NOT_BUILT_IN;
@@ -7257,7 +7270,7 @@ index dff8a6dc12..8283046afe 100644
    case CURLOPT_SSL_SIGNATURE_ALGORITHMS:
      /*
       * Set accepted signature algorithms.
-@@ -2489,6 +2692,105 @@ static CURLcode setopt_cptr_misc(struct Curl_easy *data, CURLoption option,
+@@ -2489,6 +2695,105 @@ static CURLcode setopt_cptr_misc(struct Curl_easy *data, CURLoption option,
    return result;
  }
  
@@ -7363,7 +7376,7 @@ index dff8a6dc12..8283046afe 100644
  static CURLcode setopt_cptr(struct Curl_easy *data, CURLoption option,
                              char *ptr)
  {
-@@ -2500,6 +2802,7 @@ static CURLcode setopt_cptr(struct Curl_easy *data, CURLoption option,
+@@ -2500,6 +2805,7 @@ static CURLcode setopt_cptr(struct Curl_easy *data, CURLoption option,
  #if defined(USE_SSL) || defined(USE_SSH)
      setopt_cptr_ssl,
  #endif
@@ -7371,7 +7384,7 @@ index dff8a6dc12..8283046afe 100644
  #ifndef CURL_DISABLE_PROXY
      setopt_cptr_proxy,
  #endif
-@@ -2889,6 +3192,9 @@ CURLcode Curl_vsetopt(struct Curl_easy *data, CURLoption option, va_list param)
+@@ -2889,6 +3195,9 @@ CURLcode Curl_vsetopt(struct Curl_easy *data, CURLoption option, va_list param)
         way than being listed explicitly */
      switch(option) {
      case CURLOPT_HTTPHEADER:
@@ -14060,7 +14073,7 @@ index 69554ee490..d0052604bd 100644
  # if unit tests are enabled, build a static library to link them with
  if BUILD_UNITTESTS
 diff --git a/src/config2setopts.c b/src/config2setopts.c
-index 736cdd3db1..d4db2a9a03 100644
+index 736cdd3db1..674cee4a5f 100644
 --- a/src/config2setopts.c
 +++ b/src/config2setopts.c
 @@ -403,6 +403,9 @@ static CURLcode ssl_setopts(struct OperationConfig *config, CURL *curl)
@@ -14088,7 +14101,7 @@ index 736cdd3db1..d4db2a9a03 100644
    if(config->proxy)
      my_setopt_SSLVERSION(curl, CURLOPT_PROXY_SSLVERSION,
                           config->proxy_ssl_version);
-@@ -501,6 +506,67 @@ static CURLcode ssl_setopts(struct OperationConfig *config, CURL *curl)
+@@ -501,6 +506,70 @@ static CURLcode ssl_setopts(struct OperationConfig *config, CURL *curl)
              "--proxy-tls13-ciphers", ssl_backend());
    }
  
@@ -14150,13 +14163,16 @@ index 736cdd3db1..d4db2a9a03 100644
 +    my_setopt_str(curl, CURLOPT_TLS_TRUST_ANCHORS,
 +                  config->tls_trust_anchors);
 +
++  if(config->tls_trust_anchors_permute)
++    my_setopt_long(curl, CURLOPT_TLS_TRUST_ANCHORS_PERMUTE, 1L);
++
 +  my_setopt_long(curl, CURLOPT_TLS_STATUS_REQUEST, 1L);
 +  /* end of curl-impersonate */
 +
    /* curl 7.16.0 */
    if(config->disable_sessionid)
      /* disable it */
-@@ -575,6 +641,9 @@ static CURLcode cookie_setopts(struct OperationConfig *config, CURL *curl)
+@@ -575,6 +644,9 @@ static CURLcode cookie_setopts(struct OperationConfig *config, CURL *curl)
      MY_SETOPT_STR(curl, CURLOPT_COOKIEJAR, config->cookiejar);
  
    my_setopt_long(curl, CURLOPT_COOKIESESSION, config->cookiesession);
@@ -14166,7 +14182,7 @@ index 736cdd3db1..d4db2a9a03 100644
  
    return result;
  }
-@@ -713,6 +782,87 @@ static CURLcode http_setopts(struct OperationConfig *config, CURL *curl,
+@@ -713,6 +785,87 @@ static CURLcode http_setopts(struct OperationConfig *config, CURL *curl,
    if(config->hsts)
      MY_SETOPT_STR(curl, CURLOPT_HSTS, config->hsts);
  
@@ -14254,7 +14270,7 @@ index 736cdd3db1..d4db2a9a03 100644
    if(config->expect100timeout_ms > 0)
      my_setopt_long(curl, CURLOPT_EXPECT_100_TIMEOUT_MS,
                     config->expect100timeout_ms);
-@@ -882,6 +1032,10 @@ static CURLcode proxy_setopts(struct OperationConfig *config, CURL *curl)
+@@ -882,6 +1035,10 @@ static CURLcode proxy_setopts(struct OperationConfig *config, CURL *curl)
    if(config->haproxy_clientip)
      MY_SETOPT_STR(curl, CURLOPT_HAPROXY_CLIENT_IP, config->haproxy_clientip);
  
@@ -14265,7 +14281,7 @@ index 736cdd3db1..d4db2a9a03 100644
    MY_SETOPT_STR(curl, CURLOPT_PROXY_KEYPASSWD, config->proxy_key_passwd);
  
    return result;
-@@ -969,11 +1123,13 @@ static CURLcode credentials_and_headers_setopts(struct OperationConfig *config,
+@@ -969,11 +1126,13 @@ static CURLcode credentials_and_headers_setopts(struct OperationConfig *config,
      my_setopt_bitmask(curl, CURLOPT_HTTPAUTH, config->authtype);
  
    my_setopt_slist(curl, CURLOPT_HTTPHEADER, config->headers);
@@ -14281,7 +14297,7 @@ index 736cdd3db1..d4db2a9a03 100644
    }
  
    MY_SETOPT_STR(curl, CURLOPT_KEYPASSWD, config->key_passwd);
-@@ -1002,6 +1158,13 @@ static CURLcode transfer_setopts(struct OperationConfig *config,
+@@ -1002,6 +1161,13 @@ static CURLcode transfer_setopts(struct OperationConfig *config,
    if(result)
      return result;
  
@@ -14356,7 +14372,7 @@ index 26b44f8438..a03278b12e 100644
  
    curl_mime_free(config->mimepost);
 diff --git a/src/tool_cfgable.h b/src/tool_cfgable.h
-index 7a587f6675..2c46b4855e 100644
+index 7a587f6675..c6e5f621f1 100644
 --- a/src/tool_cfgable.h
 +++ b/src/tool_cfgable.h
 @@ -118,6 +118,7 @@ struct OperationConfig {
@@ -14367,7 +14383,7 @@ index 7a587f6675..2c46b4855e 100644
    char *pubkey;
    char *hostpubmd5;
    char *hostpubsha256;
-@@ -126,15 +127,50 @@ struct OperationConfig {
+@@ -126,15 +127,51 @@ struct OperationConfig {
    char *etag_compare_file;
    char *customrequest;
    char *ssl_ec_curves;
@@ -14401,6 +14417,7 @@ index 7a587f6675..2c46b4855e 100644
 +  bool tls_grease;
 +  bool tls_grease_sigalgs;
 +  char *tls_trust_anchors;
++  bool tls_trust_anchors_permute;
 +  char *tls_extension_order;
 +  char *tls_delegated_credentials;
 +  long tls_record_size_limit;
@@ -14418,7 +14435,7 @@ index 7a587f6675..2c46b4855e 100644
    struct curl_slist *proxyheaders;
    struct tool_mime *mimeroot;
    struct tool_mime *mimecurrent;
-@@ -192,6 +228,9 @@ struct OperationConfig {
+@@ -192,6 +229,9 @@ struct OperationConfig {
    long alivetime;           /* keepalive-time */
    long alivecnt;            /* keepalive-cnt */
    long gssapi_delegation;
@@ -14428,7 +14445,7 @@ index 7a587f6675..2c46b4855e 100644
    long expect100timeout_ms;
    long happy_eyeballs_timeout_ms; /* happy eyeballs timeout in milliseconds.
                                       0 is valid. default: CURL_HET_DEFAULT. */
-@@ -218,6 +257,7 @@ struct OperationConfig {
+@@ -218,6 +258,7 @@ struct OperationConfig {
    BIT(remote_name_all);   /* --remote-name-all */
    BIT(remote_time);
    BIT(cookiesession);       /* new session? */
@@ -14437,7 +14454,7 @@ index 7a587f6675..2c46b4855e 100644
    BIT(tr_encoding);         /* Transfer-Encoding please */
    BIT(use_resume);
 diff --git a/src/tool_getparam.c b/src/tool_getparam.c
-index 44825f83f2..dc634b785e 100644
+index 44825f83f2..1faaf4105d 100644
 --- a/src/tool_getparam.c
 +++ b/src/tool_getparam.c
 @@ -76,6 +76,7 @@ static ParameterError getstrn(char **str, const char *val,
@@ -14549,7 +14566,7 @@ index 44825f83f2..dc634b785e 100644
    {"ssl",                        ARG_BOOL|ARG_TLS, ' ', C_SSL},
    {"ssl-allow-beast",            ARG_BOOL|ARG_TLS, ' ', C_SSL_ALLOW_BEAST},
    {"ssl-auto-client-cert",       ARG_BOOL|ARG_TLS, ' ',
-@@ -343,8 +371,19 @@ static const struct LongShort aliases[] = {
+@@ -343,8 +371,20 @@ static const struct LongShort aliases[] = {
    {"tftp-blksize",               ARG_UNUM, ' ', C_TFTP_BLKSIZE},
    {"tftp-no-options",            ARG_BOOL, ' ', C_TFTP_NO_OPTIONS},
    {"time-cond",                  ARG_STRG, 'z', C_TIME_COND},
@@ -14565,11 +14582,12 @@ index 44825f83f2..dc634b785e 100644
 +  {"tls-session-ticket",         ARG_BOOL, ' ', C_TLS_SESSION_TICKET},  // curl-impersonate
 +  {"tls-signed-cert-timestamps", ARG_BOOL, ' ', C_TLS_SIGNED_CERT_TIMESTAMPS}, // curl-impersonate
 +  {"tls-trust-anchors",          ARG_STRG, ' ', C_TLS_TRUST_ANCHORS}, // curl-impersonate
++  {"tls-trust-anchors-permute",  ARG_BOOL, ' ', C_TLS_TRUST_ANCHORS_PERMUTE}, // curl-impersonate
 +  {"tls-use-new-alps-codepoint", ARG_BOOL, ' ', C_TLS_USE_NEW_ALPS_CODEPOINT},  // curl-impersonate
    {"tls13-ciphers",              ARG_STRG|ARG_TLS, ' ', C_TLS13_CIPHERS},
    {"tlsauthtype",               ARG_STRG|ARG_TLS|ARG_DEPR, ' ', C_TLSAUTHTYPE},
    {"tlspassword",     ARG_STRG|ARG_TLS|ARG_CLEAR|ARG_DEPR, ' ', C_TLSPASSWORD},
-@@ -376,6 +415,10 @@ static const struct LongShort aliases[] = {
+@@ -376,6 +416,10 @@ static const struct LongShort aliases[] = {
    {"wdebug",                     ARG_BOOL, ' ', C_WDEBUG},
  #endif
    {"write-out",                  ARG_STRG, 'w', C_WRITE_OUT},
@@ -14580,7 +14598,7 @@ index 44825f83f2..dc634b785e 100644
    {"xattr",                      ARG_BOOL, ' ', C_XATTR},
  };
  
-@@ -1311,9 +1354,14 @@ static ParameterError parse_header(struct OperationConfig *config,
+@@ -1311,9 +1355,14 @@ static ParameterError parse_header(struct OperationConfig *config,
        curlx_dyn_init(&line, 1024 * 100);
        while(my_get_line(file, &line, &error)) {
          const char *ptr = curlx_dyn_ptr(&line);
@@ -14598,7 +14616,7 @@ index 44825f83f2..dc634b785e 100644
          if(err)
            break;
        }
-@@ -1331,6 +1379,10 @@ static ParameterError parse_header(struct OperationConfig *config,
+@@ -1331,6 +1380,10 @@ static ParameterError parse_header(struct OperationConfig *config,
      }
      if(cmd == C_PROXY_HEADER) /* --proxy-header */
        err = add2list(&config->proxyheaders, nextarg);
@@ -14609,7 +14627,7 @@ index 44825f83f2..dc634b785e 100644
      else
        err = add2list(&config->headers, nextarg);
    }
-@@ -1839,6 +1891,9 @@ static ParameterError opt_bool(struct OperationConfig *config,
+@@ -1839,6 +1892,9 @@ static ParameterError opt_bool(struct OperationConfig *config,
    case C_ALPN: /* --alpn */
      config->noalpn = !toggle;
      break;
@@ -14619,7 +14637,7 @@ index 44825f83f2..dc634b785e 100644
    case C_DISABLE_EPSV: /* --disable-epsv */
      config->disable_epsv = toggle;
      break;
-@@ -2014,6 +2069,37 @@ static ParameterError opt_bool(struct OperationConfig *config,
+@@ -2014,6 +2070,40 @@ static ParameterError opt_bool(struct OperationConfig *config,
    case C_TLS_EARLYDATA: /* --tls-earlydata */
      config->ssl_allow_earlydata = toggle;
      break;
@@ -14646,6 +14664,9 @@ index 44825f83f2..dc634b785e 100644
 +  case C_TLS_GREASE_SIGALGS:  /* --tls-grease-sigalgs curl-impersonate */
 +    config->tls_grease_sigalgs = toggle;
 +    break;
++  case C_TLS_TRUST_ANCHORS_PERMUTE: /* --tls-trust-anchors-permute curl-impersonate */
++    config->tls_trust_anchors_permute = toggle;
++    break;
 +  case C_TLS_USE_NEW_ALPS_CODEPOINT: /* --tls-use-new-alps-codepoint curl-impersonate */
 +    config->tls_use_new_alps_codepoint = toggle;
 +    break;
@@ -14657,7 +14678,7 @@ index 44825f83f2..dc634b785e 100644
    case C_SUPPRESS_CONNECT_HEADERS: /* --suppress-connect-headers */
      config->suppress_connect_headers = toggle;
      break;
-@@ -2140,6 +2226,9 @@ static ParameterError opt_bool(struct OperationConfig *config,
+@@ -2140,6 +2230,9 @@ static ParameterError opt_bool(struct OperationConfig *config,
    case C_JUNK_SESSION_COOKIES: /* --junk-session-cookies */
      config->cookiesession = toggle;
      break;
@@ -14667,7 +14688,7 @@ index 44825f83f2..dc634b785e 100644
    case C_HEAD: /* --head */
      config->no_body = toggle;
      config->show_headers = toggle;
-@@ -2160,6 +2249,9 @@ static ParameterError opt_bool(struct OperationConfig *config,
+@@ -2160,6 +2253,9 @@ static ParameterError opt_bool(struct OperationConfig *config,
    case C_LIST_ONLY: /* --list-only */
      config->dirlistonly = toggle; /* only list names of the FTP directory */
      break;
@@ -14677,7 +14698,7 @@ index 44825f83f2..dc634b785e 100644
    case C_MANUAL: /* --manual */
      if(toggle)   /* --no-manual shows no manual... */
        return PARAM_MANUAL_REQUESTED;
-@@ -2219,6 +2311,9 @@ static ParameterError opt_bool(struct OperationConfig *config,
+@@ -2219,6 +2315,9 @@ static ParameterError opt_bool(struct OperationConfig *config,
    case C_MPTCP: /* --mptcp */
      config->mptcp = toggle;
      break;
@@ -14687,7 +14708,7 @@ index 44825f83f2..dc634b785e 100644
    case C_LOCATION_TRUSTED: /* --location-trusted */
      config->unrestricted_auth = toggle;
      FALLTHROUGH();
-@@ -2713,6 +2808,120 @@ static ParameterError opt_string(struct OperationConfig *config,
+@@ -2713,6 +2812,120 @@ static ParameterError opt_string(struct OperationConfig *config,
        err = PARAM_BAD_USE;
      }
      break;
@@ -14808,7 +14829,7 @@ index 44825f83f2..dc634b785e 100644
    case C_TRACE_CONFIG: /* --trace-config */
      global->trace_set = TRUE;
      if(set_trace_config(nextarg))
-@@ -2742,6 +2951,9 @@ static ParameterError opt_string(struct OperationConfig *config,
+@@ -2742,6 +2955,9 @@ static ParameterError opt_string(struct OperationConfig *config,
      else
        err = getstr(&config->hsts, nextarg, ALLOW_BLANK);
      break;
@@ -14818,7 +14839,7 @@ index 44825f83f2..dc634b785e 100644
    case C_COOKIE: /* --cookie */
      if(strchr(nextarg, '=')) {
        /* A cookie string must have a =-letter */
-@@ -2858,8 +3070,14 @@ static ParameterError opt_string(struct OperationConfig *config,
+@@ -2858,8 +3074,14 @@ static ParameterError opt_string(struct OperationConfig *config,
    case C_REQUEST_TARGET: /* --request-target */
      err = getstr(&config->request_target, nextarg, DENY_BLANK);
      break;
@@ -14834,7 +14855,7 @@ index 44825f83f2..dc634b785e 100644
      break;
    case C_OUTPUT_DIR: /* --output-dir */
 diff --git a/src/tool_getparam.h b/src/tool_getparam.h
-index 92495a4de6..8faa07a273 100644
+index 92495a4de6..17c95846be 100644
 --- a/src/tool_getparam.h
 +++ b/src/tool_getparam.h
 @@ -31,6 +31,7 @@
@@ -14939,7 +14960,7 @@ index 92495a4de6..8faa07a273 100644
    C_SSL,
    C_SSL_ALLOW_BEAST,
    C_SSL_AUTO_CLIENT_CERT,
-@@ -283,8 +310,19 @@ typedef enum {
+@@ -283,8 +310,20 @@ typedef enum {
    C_TFTP_BLKSIZE,
    C_TFTP_NO_OPTIONS,
    C_TIME_COND,
@@ -14955,11 +14976,12 @@ index 92495a4de6..8faa07a273 100644
 +  C_TLS_SESSION_TICKET,
 +  C_TLS_SIGNED_CERT_TIMESTAMPS,
 +  C_TLS_TRUST_ANCHORS,
++  C_TLS_TRUST_ANCHORS_PERMUTE,
 +  C_TLS_USE_NEW_ALPS_CODEPOINT,
    C_TLS13_CIPHERS,
    C_TLSAUTHTYPE,
    C_TLSPASSWORD,
-@@ -314,6 +352,10 @@ typedef enum {
+@@ -314,6 +353,10 @@ typedef enum {
    C_VERSION,
    C_VLAN_PRIORITY,
    C_WDEBUG,
@@ -14999,7 +15021,7 @@ index aaf69282c1..06941bed6f 100644
    if(built_in_protos[0]) {
  #ifndef CURL_DISABLE_IPFS
 diff --git a/src/tool_listhelp.c b/src/tool_listhelp.c
-index b6d3ddfd1d..4832ed5a03 100644
+index b6d3ddfd1d..ab2d733cd7 100644
 --- a/src/tool_listhelp.c
 +++ b/src/tool_listhelp.c
 @@ -37,6 +37,9 @@ const struct helptxt helptext[] = {
@@ -15147,7 +15169,7 @@ index b6d3ddfd1d..4832ed5a03 100644
    { "    --ssl",
      "Try enabling TLS",
      CURLHELP_TLS | CURLHELP_IMAP | CURLHELP_POP3 | CURLHELP_SMTP |
-@@ -801,9 +870,18 @@ const struct helptxt helptext[] = {
+@@ -801,9 +870,21 @@ const struct helptxt helptext[] = {
    { "    --tls-earlydata",
      "Allow use of TLSv1.3 early data (0RTT)",
      CURLHELP_TLS },
@@ -15163,10 +15185,13 @@ index b6d3ddfd1d..4832ed5a03 100644
 +  { "    --tls-trust-anchors <list>",
 +    "TLS trust anchor relative OIDs",
 +    CURLHELP_TLS },
++  { "    --tls-trust-anchors-permute",
++    "Shuffle TLS trust anchor IDs",
++    CURLHELP_TLS },
    { "    --tls13-ciphers <list>",
      "TLS 1.3 cipher suites to use",
      CURLHELP_TLS },
-@@ -888,6 +966,18 @@ const struct helptxt helptext[] = {
+@@ -888,6 +969,18 @@ const struct helptxt helptext[] = {
    { "-w, --write-out <format>",
      "Output FORMAT after completion",
      CURLHELP_VERBOSE },
