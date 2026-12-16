@@ -930,7 +930,7 @@ index 0000000000..ecaa58a00e
 +git df curl-8_23_0 -- . ':(exclude)tests/**' > chrome.patch
 +mv chrome.patch ../curl-impersonate/patches/curl.patch
 diff --git a/include/curl/curl.h b/include/curl/curl.h
-index ccc9a09ac8..3b94b30ef1 100644
+index ccc9a09ac8..ea5a467f9f 100644
 --- a/include/curl/curl.h
 +++ b/include/curl/curl.h
 @@ -187,6 +187,10 @@ typedef enum {
@@ -956,7 +956,7 @@ index ccc9a09ac8..3b94b30ef1 100644
  /*
   * All CURLOPT_* values.
   */
-@@ -2288,6 +2297,176 @@ typedef enum {
+@@ -2288,6 +2297,182 @@ typedef enum {
    /* Space-separated list of components to sign for HTTP Message Signatures */
    CURLOPT(CURLOPT_HTTPSIG_HEADERS, CURLOPTTYPE_STRINGPOINT, 332),
  
@@ -1130,10 +1130,16 @@ index ccc9a09ac8..3b94b30ef1 100644
 +   * encoded bytes, as Chrome 154 and newer do. */
 +  CURLOPT(CURLOPT_TLS_TRUST_ANCHORS_PERMUTE, CURLOPTTYPE_LONG, 1043),
 +
++  /* curl-impersonate: A list of headers used by the impersonated browser over
++   * HTTP/3. If given, used instead of CURLOPT_HTTPBASEHEADER for HTTP/3
++   * connections and merged with CURLOPT_HTTPHEADER. The list is copied, so it
++   * may be freed immediately by the caller. */
++  CURLOPT(CURLOPT_HTTP3_HTTPBASEHEADER, CURLOPTTYPE_SLISTPOINT, 1044),
++
    CURLOPT_LASTENTRY /* the last unused */
  } CURLoption;
  
-@@ -3022,7 +3201,14 @@ typedef enum {
+@@ -3022,7 +3207,14 @@ typedef enum {
    CURLINFO_HTTPAUTH_USED    = CURLINFO_LONG + 69,
    CURLINFO_PROXYAUTH_USED   = CURLINFO_LONG + 70,
    CURLINFO_SIZE_DELIVERED   = CURLINFO_OFF_T + 71,
@@ -1185,7 +1191,7 @@ index 197e6e7b92..8e0659ca66 100644
   * NAME curl_easy_getinfo()
   *
 diff --git a/include/curl/typecheck-gcc.h b/include/curl/typecheck-gcc.h
-index f2e4542772..f10923f4d8 100644
+index f2e4542772..42e0936339 100644
 --- a/include/curl/typecheck-gcc.h
 +++ b/include/curl/typecheck-gcc.h
 @@ -428,8 +428,23 @@ CURLWARNING(Wcurl_easy_getinfo_err_curl_off_t,
@@ -1212,16 +1218,17 @@ index f2e4542772..f10923f4d8 100644
     (option) == CURLOPT_INTERFACE ||                                     \
     (option) == CURLOPT_ISSUERCERT ||                                    \
     (option) == CURLOPT_KEYPASSWD ||                                     \
-@@ -549,6 +564,8 @@ CURLWARNING(Wcurl_easy_getinfo_err_curl_off_t,
+@@ -549,6 +564,9 @@ CURLWARNING(Wcurl_easy_getinfo_err_curl_off_t,
  #define curlcheck_slist_option(option)                                  \
    ((option) == CURLOPT_HTTP200ALIASES ||                                \
     (option) == CURLOPT_HTTPHEADER ||                                    \
 +   (option) == CURLOPT_HTTP3_HTTPHEADER ||                              \
++   (option) == CURLOPT_HTTP3_HTTPBASEHEADER ||                          \
 +   (option) == CURLOPT_WS_HTTPHEADER ||                                 \
     (option) == CURLOPT_MAIL_RCPT ||                                     \
     (option) == CURLOPT_POSTQUOTE ||                                     \
     (option) == CURLOPT_PREQUOTE ||                                      \
-@@ -577,7 +594,9 @@ CURLWARNING(Wcurl_easy_getinfo_err_curl_off_t,
+@@ -577,7 +595,9 @@ CURLWARNING(Wcurl_easy_getinfo_err_curl_off_t,
  /* true if info expects a pointer to struct curl_slist * argument */
  #define curlcheck_slist_info(info)                                      \
    (((info) == CURLINFO_SSL_ENGINES) ||                                  \
@@ -1748,7 +1755,7 @@ index d5337eb353..b2fb669979 100644
  /**
   * Return the n-th header entry or NULL if it does not exist.
 diff --git a/lib/easy.c b/lib/easy.c
-index 9d467f4c4b..cf22259bdd 100644
+index 9d467f4c4b..8af4ba30fc 100644
 --- a/lib/easy.c
 +++ b/lib/easy.c
 @@ -70,10 +70,14 @@
@@ -1766,7 +1773,7 @@ index 9d467f4c4b..cf22259bdd 100644
  #include "curl_sspi.h" /* Curl_sspi_global_init()/Curl_sspi_global_cleanup() */
  #include "curlx/timeval.h" /* for curlx_now_init() */
  #include "curlx/version_win32.h" /* for curlx_verify_windows_init() */
-@@ -361,6 +365,435 @@ CURLsslset curl_global_sslset(curl_sslbackend id, const char *name,
+@@ -361,6 +365,438 @@ CURLsslset curl_global_sslset(curl_sslbackend id, const char *name,
    return rc;
  }
  
@@ -1942,9 +1949,12 @@ index 9d467f4c4b..cf22259bdd 100644
 +        headers = next;
 +      }
 +    }
-+    /* Also clear the old list when the new profile has no HTTP/3 defaults. */
-+    curl_slist_free_all(data->state.http3_base_headers);
-+    data->state.http3_base_headers = headers;
++    /* The option copies the list. A NULL list also clears the old defaults
++       when the new profile has no HTTP/3 defaults. */
++    ret = curl_easy_setopt(data, CURLOPT_HTTP3_HTTPBASEHEADER, headers);
++    curl_slist_free_all(headers);
++    if(ret)
++      return ret;
 +  }
 +
 +  if(opts->http2_pseudo_headers_order) {
@@ -2202,7 +2212,7 @@ index 9d467f4c4b..cf22259bdd 100644
  /*
   * curl_easy_init() is the external interface to alloc, setup and init an
   * easy handle that is returned. If anything goes wrong, NULL is returned.
-@@ -369,6 +802,8 @@ CURL *curl_easy_init(void)
+@@ -369,6 +805,8 @@ CURL *curl_easy_init(void)
  {
    CURLcode result;
    struct Curl_easy *data;
@@ -2211,7 +2221,7 @@ index 9d467f4c4b..cf22259bdd 100644
  
    /* Make sure we inited the global SSL stuff */
    global_init_lock();
-@@ -391,6 +826,30 @@ CURL *curl_easy_init(void)
+@@ -391,6 +829,30 @@ CURL *curl_easy_init(void)
      return NULL;
    }
  
@@ -2242,7 +2252,7 @@ index 9d467f4c4b..cf22259bdd 100644
    return data;
  }
  
-@@ -1078,6 +1537,19 @@ CURL *curl_easy_duphandle(CURL *curl)
+@@ -1078,6 +1540,19 @@ CURL *curl_easy_duphandle(CURL *curl)
          goto fail;
      }
  
@@ -2262,7 +2272,7 @@ index 9d467f4c4b..cf22259bdd 100644
      /* Reinitialize an SSL engine for the new handle
       * note: the engine name has already been copied by dupset */
      str = CURL_EASY_STR(outcurl, STRING_SSL_ENGINE);
-@@ -1174,6 +1646,21 @@ void curl_easy_reset(CURL *curl)
+@@ -1174,6 +1649,21 @@ void curl_easy_reset(CURL *curl)
      Curl_http_auth_cleanup_digest(data);
  #endif
      data->master_mid = UINT32_MAX;
@@ -2285,7 +2295,7 @@ index 9d467f4c4b..cf22259bdd 100644
    CURL_EAPI_LEAVE(&guard);
  }
 diff --git a/lib/easyoptions.c b/lib/easyoptions.c
-index 1643ec3256..4e926a77c7 100644
+index 1643ec3256..b5253c53c5 100644
 --- a/lib/easyoptions.c
 +++ b/lib/easyoptions.c
 @@ -99,6 +99,7 @@ const struct curl_easyoption Curl_easyopts[] = {
@@ -2296,7 +2306,7 @@ index 1643ec3256..4e926a77c7 100644
    { "FRESH_CONNECT", CURLOPT_FRESH_CONNECT, CURLOT_LONG, 0 },
    { "FTPAPPEND", CURLOPT_APPEND, CURLOT_LONG, CURLOT_FLAG_ALIAS },
    { "FTPLISTONLY", CURLOPT_DIRLISTONLY, CURLOT_LONG, CURLOT_FLAG_ALIAS },
-@@ -135,9 +136,29 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -135,9 +136,30 @@ const struct curl_easyoption Curl_easyopts[] = {
    { "HSTS_CTRL", CURLOPT_HSTS_CTRL, CURLOT_LONG, 0 },
    { "HTTP09_ALLOWED", CURLOPT_HTTP09_ALLOWED, CURLOT_LONG, 0 },
    { "HTTP200ALIASES", CURLOPT_HTTP200ALIASES, CURLOT_SLIST, 0 },
@@ -2306,6 +2316,7 @@ index 1643ec3256..4e926a77c7 100644
 +  { "HTTP2_SETTINGS", CURLOPT_HTTP2_SETTINGS, CURLOT_STRING, 0 },
 +  { "HTTP2_STREAMS", CURLOPT_HTTP2_STREAMS, CURLOT_STRING, 0 },
 +  { "HTTP2_WINDOW_UPDATE", CURLOPT_HTTP2_WINDOW_UPDATE, CURLOT_LONG, 0 },
++  { "HTTP3_HTTPBASEHEADER", CURLOPT_HTTP3_HTTPBASEHEADER, CURLOT_SLIST, 0 },
 +  { "HTTP3_HTTPHEADER", CURLOPT_HTTP3_HTTPHEADER, CURLOT_SLIST, 0 },
 +  { "HTTP3_HTTPHEADER_ORDER", CURLOPT_HTTP3_HTTPHEADER_ORDER,
 +    CURLOT_STRING, 0 },
@@ -2326,7 +2337,7 @@ index 1643ec3256..4e926a77c7 100644
    { "HTTPPOST", CURLOPT_HTTPPOST, CURLOT_OBJECT, 0 },
    { "HTTPPROXYTUNNEL", CURLOPT_HTTPPROXYTUNNEL, CURLOT_LONG, 0 },
    { "HTTPSIG_ALGORITHM", CURLOPT_HTTPSIG_ALGORITHM, CURLOT_VALUES, 0 },
-@@ -149,6 +170,7 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -149,6 +171,7 @@ const struct curl_easyoption Curl_easyopts[] = {
      CURLOT_LONG, 0 },
    { "HTTP_VERSION", CURLOPT_HTTP_VERSION, CURLOT_VALUES, 0 },
    { "IGNORE_CONTENT_LENGTH", CURLOPT_IGNORE_CONTENT_LENGTH, CURLOT_LONG, 0 },
@@ -2334,7 +2345,7 @@ index 1643ec3256..4e926a77c7 100644
    { "INFILE", CURLOPT_READDATA, CURLOT_CBPTR, CURLOT_FLAG_ALIAS },
    { "INFILESIZE", CURLOPT_INFILESIZE, CURLOT_LONG, 0 },
    { "INFILESIZE_LARGE", CURLOPT_INFILESIZE_LARGE, CURLOT_OFF_T, 0 },
-@@ -227,6 +249,8 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -227,6 +250,8 @@ const struct curl_easyoption Curl_easyopts[] = {
    { "PROXY_CAINFO", CURLOPT_PROXY_CAINFO, CURLOT_STRING, 0 },
    { "PROXY_CAINFO_BLOB", CURLOPT_PROXY_CAINFO_BLOB, CURLOT_BLOB, 0 },
    { "PROXY_CAPATH", CURLOPT_PROXY_CAPATH, CURLOT_STRING, 0 },
@@ -2343,7 +2354,7 @@ index 1643ec3256..4e926a77c7 100644
    { "PROXY_CRLFILE", CURLOPT_PROXY_CRLFILE, CURLOT_STRING, 0 },
    { "PROXY_ISSUERCERT", CURLOPT_PROXY_ISSUERCERT, CURLOT_STRING, 0 },
    { "PROXY_ISSUERCERT_BLOB", CURLOPT_PROXY_ISSUERCERT_BLOB, CURLOT_BLOB, 0 },
-@@ -255,6 +279,11 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -255,6 +280,11 @@ const struct curl_easyoption Curl_easyopts[] = {
    { "PROXY_TRANSFER_MODE", CURLOPT_PROXY_TRANSFER_MODE, CURLOT_LONG, 0 },
    { "PUT", CURLOPT_PUT, CURLOT_LONG, 0 },
    { "QUICK_EXIT", CURLOPT_QUICK_EXIT, CURLOT_LONG, 0 },
@@ -2355,7 +2366,7 @@ index 1643ec3256..4e926a77c7 100644
    { "QUOTE", CURLOPT_QUOTE, CURLOT_SLIST, 0 },
    { "RANDOM_FILE", CURLOPT_RANDOM_FILE, CURLOT_STRING, 0 },
    { "RANGE", CURLOPT_RANGE, CURLOT_STRING, 0 },
-@@ -293,6 +322,7 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -293,6 +323,7 @@ const struct curl_easyoption Curl_easyopts[] = {
    { "SOCKS5_GSSAPI_NEC", CURLOPT_SOCKS5_GSSAPI_NEC, CURLOT_LONG, 0 },
    { "SOCKS5_GSSAPI_SERVICE", CURLOPT_SOCKS5_GSSAPI_SERVICE,
      CURLOT_STRING, 0 },
@@ -2363,7 +2374,7 @@ index 1643ec3256..4e926a77c7 100644
    { "SSH_AUTH_TYPES", CURLOPT_SSH_AUTH_TYPES, CURLOT_VALUES, 0 },
    { "SSH_COMPRESSION", CURLOPT_SSH_COMPRESSION, CURLOT_LONG, 0 },
    { "SSH_HOSTKEYDATA", CURLOPT_SSH_HOSTKEYDATA, CURLOT_CBPTR, 0 },
-@@ -317,23 +347,30 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -317,23 +348,30 @@ const struct curl_easyoption Curl_easyopts[] = {
    { "SSLKEYTYPE", CURLOPT_SSLKEYTYPE, CURLOT_STRING, 0 },
    { "SSLKEY_BLOB", CURLOPT_SSLKEY_BLOB, CURLOT_BLOB, 0 },
    { "SSLVERSION", CURLOPT_SSLVERSION, CURLOT_VALUES, 0 },
@@ -2394,7 +2405,7 @@ index 1643ec3256..4e926a77c7 100644
    { "STREAM_WEIGHT", CURLOPT_STREAM_WEIGHT, CURLOT_LONG, 0 },
    { "SUPPRESS_CONNECT_HEADERS", CURLOPT_SUPPRESS_CONNECT_HEADERS,
      CURLOT_LONG, 0 },
-@@ -355,6 +392,23 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -355,6 +393,23 @@ const struct curl_easyoption Curl_easyopts[] = {
    { "TLSAUTH_PASSWORD", CURLOPT_TLSAUTH_PASSWORD, CURLOT_STRING, 0 },
    { "TLSAUTH_TYPE", CURLOPT_TLSAUTH_TYPE, CURLOT_STRING, 0 },
    { "TLSAUTH_USERNAME", CURLOPT_TLSAUTH_USERNAME, CURLOT_STRING, 0 },
@@ -2418,7 +2429,7 @@ index 1643ec3256..4e926a77c7 100644
    { "TRAILERDATA", CURLOPT_TRAILERDATA, CURLOT_CBPTR, 0 },
    { "TRAILERFUNCTION", CURLOPT_TRAILERFUNCTION, CURLOT_FUNCTION, 0 },
    { "TRANSFERTEXT", CURLOPT_TRANSFERTEXT, CURLOT_LONG, 0 },
-@@ -375,7 +429,12 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -375,7 +430,12 @@ const struct curl_easyoption Curl_easyopts[] = {
    { "WRITEDATA", CURLOPT_WRITEDATA, CURLOT_CBPTR, 0 },
    { "WRITEFUNCTION", CURLOPT_WRITEFUNCTION, CURLOT_FUNCTION, 0 },
    { "WRITEHEADER", CURLOPT_HEADERDATA, CURLOT_CBPTR, CURLOT_FLAG_ALIAS },
@@ -2431,12 +2442,12 @@ index 1643ec3256..4e926a77c7 100644
    { "XFERINFODATA", CURLOPT_XFERINFODATA, CURLOT_CBPTR, 0 },
    { "XFERINFOFUNCTION", CURLOPT_XFERINFOFUNCTION, CURLOT_FUNCTION, 0 },
    { "XOAUTH2_BEARER", CURLOPT_XOAUTH2_BEARER, CURLOT_STRING, 0 },
-@@ -389,6 +448,6 @@ const struct curl_easyoption Curl_easyopts[] = {
+@@ -389,6 +449,6 @@ const struct curl_easyoption Curl_easyopts[] = {
   */
  int Curl_easyopts_check(void)
  {
 -  return (CURLOPT_LASTENTRY % 10000) != (332 + 1);
-+  return (CURLOPT_LASTENTRY % 10000) != (1043 + 1);
++  return (CURLOPT_LASTENTRY % 10000) != (1044 + 1);
  }
  #endif
 diff --git a/lib/getinfo.c b/lib/getinfo.c
@@ -6957,7 +6968,7 @@ index a7b14601de..aacb7f390b 100644
  };
  
 diff --git a/lib/setopt.c b/lib/setopt.c
-index dff8a6dc12..07c0cd3fd8 100644
+index dff8a6dc12..0f8d4e9a08 100644
 --- a/lib/setopt.c
 +++ b/lib/setopt.c
 @@ -45,8 +45,10 @@
@@ -7226,7 +7237,7 @@ index dff8a6dc12..07c0cd3fd8 100644
      break;
  #endif
    default:
-@@ -1352,6 +1535,23 @@ static CURLcode setopt_slist(struct Curl_easy *data, CURLoption option,
+@@ -1352,6 +1535,33 @@ static CURLcode setopt_slist(struct Curl_easy *data, CURLoption option,
       */
      s->headers = slist;
      break;
@@ -7247,10 +7258,20 @@ index dff8a6dc12..07c0cd3fd8 100644
 +    if(slist && !data->state.base_headers)
 +      result = CURLE_OUT_OF_MEMORY;
 +    break;
++  case CURLOPT_HTTP3_HTTPBASEHEADER:
++    /* curl-impersonate: Set default browser headers used instead of
++     * CURLOPT_HTTPBASEHEADER on HTTP/3 connections. Like
++     * CURLOPT_HTTPBASEHEADER, this list is copied and may be freed
++     * immediately by the caller. A NULL list clears the HTTP/3 defaults. */
++    curl_slist_free_all(data->state.http3_base_headers);
++    data->state.http3_base_headers = Curl_slist_duplicate(slist);
++    if(slist && !data->state.http3_base_headers)
++      result = CURLE_OUT_OF_MEMORY;
++    break;
  #endif
  #ifndef CURL_DISABLE_TELNET
    case CURLOPT_TELNETOPTIONS:
-@@ -1463,6 +1663,9 @@ static CURLcode setopt_pointers(struct Curl_easy *data, CURLoption option,
+@@ -1463,6 +1673,9 @@ static CURLcode setopt_pointers(struct Curl_easy *data, CURLoption option,
  #ifndef CURL_DISABLE_MIME
    case CURLOPT_MIMEPOST:
      result = setopt_mimepost(data, va_arg(param, curl_mime *));
@@ -7260,7 +7281,7 @@ index dff8a6dc12..07c0cd3fd8 100644
      break;
  #endif /* !CURL_DISABLE_MIME */
  #endif /* !CURL_DISABLE_HTTP || !CURL_DISABLE_SMTP || !CURL_DISABLE_IMAP */
-@@ -1980,6 +2183,9 @@ static CURLcode setopt_cptr_ssl(struct Curl_easy *data, CURLoption option,
+@@ -1980,6 +2193,9 @@ static CURLcode setopt_cptr_ssl(struct Curl_easy *data, CURLoption option,
      if(Curl_ssl_supports(data, SSLSUPP_SSL_EC_CURVES))
        return Curl_setstropt(data, STRING_SSL_EC_CURVES, ptr);
      return CURLE_NOT_BUILT_IN;
@@ -7270,7 +7291,7 @@ index dff8a6dc12..07c0cd3fd8 100644
    case CURLOPT_SSL_SIGNATURE_ALGORITHMS:
      /*
       * Set accepted signature algorithms.
-@@ -2489,6 +2695,105 @@ static CURLcode setopt_cptr_misc(struct Curl_easy *data, CURLoption option,
+@@ -2489,6 +2705,105 @@ static CURLcode setopt_cptr_misc(struct Curl_easy *data, CURLoption option,
    return result;
  }
  
@@ -7376,7 +7397,7 @@ index dff8a6dc12..07c0cd3fd8 100644
  static CURLcode setopt_cptr(struct Curl_easy *data, CURLoption option,
                              char *ptr)
  {
-@@ -2500,6 +2805,7 @@ static CURLcode setopt_cptr(struct Curl_easy *data, CURLoption option,
+@@ -2500,6 +2815,7 @@ static CURLcode setopt_cptr(struct Curl_easy *data, CURLoption option,
  #if defined(USE_SSL) || defined(USE_SSH)
      setopt_cptr_ssl,
  #endif
@@ -7384,12 +7405,13 @@ index dff8a6dc12..07c0cd3fd8 100644
  #ifndef CURL_DISABLE_PROXY
      setopt_cptr_proxy,
  #endif
-@@ -2889,6 +3195,9 @@ CURLcode Curl_vsetopt(struct Curl_easy *data, CURLoption option, va_list param)
+@@ -2889,6 +3205,10 @@ CURLcode Curl_vsetopt(struct Curl_easy *data, CURLoption option, va_list param)
         way than being listed explicitly */
      switch(option) {
      case CURLOPT_HTTPHEADER:
 +    case CURLOPT_HTTP3_HTTPHEADER:
 +    case CURLOPT_HTTPBASEHEADER:
++    case CURLOPT_HTTP3_HTTPBASEHEADER:
 +    case CURLOPT_WS_HTTPHEADER:
      case CURLOPT_QUOTE:
      case CURLOPT_POSTQUOTE:
